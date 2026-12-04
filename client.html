@@ -11540,6 +11540,14 @@ var Bt = W("Settings", [
   ],
   ["circle", { cx: "12", cy: "12", r: "3", key: "1v7zrd" }],
 ]);
+function DtCompanyLogo({ logo, name, size = 56, fontSize = 14 }) {
+  const [bad, setBad] = M.useState(false);
+  const initials = String(name || "").trim().slice(0, 2).toUpperCase();
+  const box = { width: size, height: size, borderRadius: "50%", flexShrink: 0, overflow: "hidden", background: "#DCEFFB", color: "#0670AE", fontWeight: 700, fontSize, display: "flex", alignItems: "center", justifyContent: "center" };
+  return logo && !bad
+    ? f("div", { style: { ...box, background: "#fff", border: "1px solid #E4EFF7" }, children: f("img", { src: logo, alt: name || "Company logo", onError: () => setBad(true), style: { width: "100%", height: "100%", objectFit: "cover" } }) })
+    : f("div", { style: box, children: initials });
+}
 var DtHeadset = W("Headset", [
   ["path", { d: "M3 11h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5Zm0 0a9 9 0 1 1 18 0m0 0v5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z", key: "hs1" }],
   ["path", { d: "M21 16v2a4 4 0 0 1-4 4h-5", key: "hs2" }],
@@ -11976,7 +11984,7 @@ function CompanyOps({ company, tab }) {
       card(`Bookings (${data.bookings.length})`, data.bookings.length ? data.bookings.map((b) => { const t = data.tickets.filter((x) => x.booking_id === b.id); return row(b.id, h("span", null, `${b.booking_reference || b.id.slice(0, 8)} • to ${b.destination_city || "-"} • seats ${dtSeatList(b.seat_numbers)} • ${t.map((x) => x.ticket_code).join(", ") || "no tickets yet"}`), h("span", null, `${dtMoney(b.base_fare)} • ${b.status} • ${dtFmt(b.created_at)}`)); }) : empty("No bookings yet.")));
   } else if (tab === "payments") {
     body = card(`Payments (${data.payments.length})`, data.payments.length ? data.payments.map((p) => row(p.id,
-      h("span", null, `${p.payment_method === "airtel_money" ? "Airtel Money" : p.payment_method === "bank" ? "Bank" : "MTN MoMo"} • ${p.provider_reference || p.id.slice(0, 8)}`),
+      h("span", null, `${p.payment_method === "airtel_money" ? "Airtel Money" : p.payment_method === "bank" ? "Bank" : p.payment_method === "pesapal" ? "Pesapal" : "MTN MoMo"} • ${p.provider_reference || p.id.slice(0, 8)}`),
       h("span", null, `You receive ${dtMoney(p.base_amount)} • ${p.status} • payout ${p.settlement_status || "pending"}`))) : empty("No payments yet."));
   } else if (tab === "earnings") {
     const keyFn = period === "daily" ? dtDay : period === "weekly" ? dtWeekKey : dtMonthKey;
@@ -13219,10 +13227,13 @@ function co() {
     Sc = () => {
       if (C.length === 0) return alert("Select at least one seat");
       if (C.length !== _t) return alert(`Select ${_t} seat(s)`);
-      (or(!1), ar(!0), To(null));
+      (window.dailyTravelPricing?.pesapal_enabled && ve !== "pesapal" ? vo("pesapal") : null, or(!1), ar(!0), To(null));
     },
     Yc = async () => {
-      if (ve !== "bank" && !mo) return alert("Enter payer phone");
+      if (ve !== "bank" && ve !== "pesapal" && !mo) return alert("Enter payer phone");
+      // Pesapal opens in its own tab: the tab must be opened right now, inside the tap, or the browser blocks it.
+      let pesapalTab = null;
+      if (ve === "pesapal") { try { pesapalTab = window.open("", "_blank"); } catch {} }
       if (!k) return;
       if (!r || !dailyTravelIsUuid(r.id))
         return alert("Please sign in with your customer account before paying");
@@ -13256,6 +13267,10 @@ function co() {
           payment_id: paymentId,
           phone: mo,
         });
+        if (init.redirect_url) {
+          if (pesapalTab) { pesapalTab.location.href = init.redirect_url; }
+          else { window.open(init.redirect_url, "_blank") || (window.location.href = init.redirect_url); }
+        } else if (pesapalTab) { try { pesapalTab.close(); } catch {} }
         if (init.status === "PENDING_BANK") {
           yo(!1);
           xc([{ ...reserved.booking, seat_numbers: C, payment_method: "bank", company_name: k.company_name }, ...RA]);
@@ -13263,7 +13278,7 @@ function co() {
           return;
         }
         let result = null;
-        for (let attempt = 0; attempt < 10; attempt += 1) {
+        for (let attempt = 0; attempt < (init.redirect_url ? 100 : 10); attempt += 1) {
           await new Promise((resolve) => setTimeout(resolve, init.mode === "test" ? 900 : 3000));
           const status = await dailyTravelInvokeFunction("payment-status", {
             payment_id: paymentId,
@@ -13339,10 +13354,11 @@ function co() {
               ? Z?.mtn_momo_code || ""
               : Z?.airtel_money_code || "",
           adminCode: "Configured in Supabase",
-          method: ve === "mtn_momo" ? "MTN MoMo" : "Airtel Money",
+          method: ve === "pesapal" ? "Pesapal" : ve === "mtn_momo" ? "MTN MoMo" : "Airtel Money",
         });
       } catch (error) {
         yo(!1);
+        try { pesapalTab && pesapalTab.close(); } catch {}
         alert(error.message || "Payment could not be started");
       }
     },
@@ -14606,11 +14622,7 @@ function co() {
                                         c("div", {
                                           className: "flex items-center gap-3",
                                           children: [
-                                            f("div", {
-                                              className:
-                                                "w-10 h-10 rounded-full bg-[#F5F7F8] flex items-center justify-center font-bold text-[12px] text-[#0798E3]",
-                                              children: h?.logo ? f("img", { src: h.logo, alt: "", className: "w-10 h-10 rounded-full object-cover" }) : (h?.company_name || "").slice(0, 2).toUpperCase(),
-                                            }),
+                                            f(DtCompanyLogo, { logo: h?.logo || h?.logo_url || Se.find((x) => x.id === h?.company_id || x.company_name === h?.company_name)?.logo, name: h?.company_name, size: 40, fontSize: 12 }),
                                             c("div", {
                                               children: [
                                                 c("p", {
@@ -14735,13 +14747,7 @@ function co() {
                                   className:
                                     "bg-white rounded-[16px] border border-[#EEE] p-5 flex gap-4",
                                   children: [
-                                    f("div", {
-                                      className:
-                                        "w-14 h-14 rounded-full bg-[#E8F4FF] flex items-center justify-center font-bold text-[#0798E3]",
-                                      children: o.company_name
-                                        .slice(0, 2)
-                                        .toUpperCase(),
-                                    }),
+                                    f(DtCompanyLogo, { logo: o.logo || o.logo_url, name: o.company_name, size: 56 }),
                                     c("div", {
                                       className: "flex-1",
                                       children: [
@@ -15665,11 +15671,7 @@ function co() {
                     c("div", {
                       className: "flex items-center gap-3",
                       children: [
-                        f("div", {
-                          className:
-                            "w-10 h-10 rounded-full bg-[#E8F4FF] flex items-center justify-center font-bold text-[12px] text-[#0798E3]",
-                          children: k.company_name.slice(0, 2),
-                        }),
+                        f(DtCompanyLogo, { logo: k.logo || k.logo_url || Se.find((x) => x.id === k.company_id || x.company_name === k.company_name)?.logo, name: k.company_name, size: 40, fontSize: 12 }),
                         c("div", {
                           children: [
                             c("p", {
@@ -15837,7 +15839,18 @@ function co() {
                               c("div", {
                                 className: "grid grid-cols-2 gap-3",
                                 children: [
-                                  c("button", {
+                                  window.dailyTravelPricing?.pesapal_enabled &&
+                                    c("button", {
+                                      onClick: () => vo("pesapal"),
+                                      className: "bg-white rounded-[12px] p-4 border-2 flex flex-col items-center gap-2 transition col-span-2",
+                                      style: { borderColor: ve === "pesapal" ? "#0670AE" : "#EEE", boxShadow: ve === "pesapal" ? "0 4px 12px rgba(0,0,0,.12)" : "none" },
+                                      children: [
+                                        f("div", { className: "w-10 h-10 rounded-full flex items-center justify-center font-bold text-[10px]", style: { background: "#0670AE", color: "#fff" }, children: "PAY" }),
+                                        f("span", { className: "font-semibold text-[13px]", children: "Mobile Money or Card" }),
+                                        f("span", { className: "text-[11px] text-[#4F6079]", children: "MTN, Airtel or bank card, secured by Pesapal" }),
+                                      ],
+                                    }),
+                                  !window.dailyTravelPricing?.pesapal_enabled && c("button", {
                                     onClick: () => vo("mtn_momo"),
                                     className: `bg-white rounded-[12px] p-4 border-2 flex flex-col items-center gap-2 transition ${ve === "mtn_momo" ? "border-[#FFCC00] shadow-md" : "border-[#EEE]"}`,
                                     children: [
@@ -15852,7 +15865,7 @@ function co() {
                                       }),
                                     ],
                                   }),
-                                  c("button", {
+                                  !window.dailyTravelPricing?.pesapal_enabled && c("button", {
                                     onClick: () => vo("airtel_money"),
                                     className: `bg-white rounded-[12px] p-4 border-2 flex flex-col items-center gap-2 transition ${ve === "airtel_money" ? "border-[#FF0000] shadow-md" : "border-[#EEE]"}`,
                                     children: [
@@ -15881,7 +15894,7 @@ function co() {
                               }),
                             ],
                           }),
-                          ve === "bank" ? f("p", { className: "text-[12px] text-[#666]", children: "You get the bank account details next. Your seats are held for 60 minutes while the administrator confirms your transfer." }) : f("input", {
+                          ve === "pesapal" ? f("p", { className: "text-[12px] text-[#4F6079]", children: "A secure Pesapal page opens where you choose MTN, Airtel or card. Keep this window open: your ticket appears here once the payment is confirmed." }) : ve === "bank" ? f("p", { className: "text-[12px] text-[#666]", children: "You get the bank account details next. Your seats are held for 60 minutes while the administrator confirms your transfer." }) : f("input", {
                             value: mo,
                             onChange: (o) => Xc(o.target.value),
                             placeholder:
