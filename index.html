@@ -12209,6 +12209,12 @@ function CompanyOps({ company, tab }) {
     const [busy, setBusy] = M.useState(false);
     const [name, setName] = M.useState("");
     const [phone, setPhone] = M.useState("");
+    const [appUser, setAppUser] = M.useState(window.dtAppUser || null);
+    M.useEffect(() => {
+      const sync = () => setAppUser(window.dtAppUser || null);
+      window.addEventListener("dt-app-user", sync);
+      return () => window.removeEventListener("dt-app-user", sync);
+    }, []);
     const load = M.useCallback(async () => {
       const { data } = await sb.rpc("my_notifications", { p_limit: 100 });
       if (Array.isArray(data)) setItems(data);
@@ -12228,7 +12234,7 @@ function CompanyOps({ company, tab }) {
       return () => { live = false; sub?.subscription?.unsubscribe?.(); };
     }, []);
     M.useEffect(() => {
-      if (!user) return undefined;
+      if (!user || !appUser) return undefined;
       load();
       const tick = async () => { try { await sb.rpc("dispatch_departure_alerts"); } catch {} load(); };
       tick();
@@ -12236,8 +12242,9 @@ function CompanyOps({ company, tab }) {
       const ch = sb.channel("dtx-notes-" + user.id)
         .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, () => load()).subscribe();
       return () => { clearInterval(t); sb.removeChannel(ch); };
-    }, [user?.id]);
-    if (!user) return null;
+    }, [user?.id, !!appUser]);
+    // shown only after a real login in the app, and only for that account
+    if (!user || !appUser || (appUser.id && appUser.id !== user.id)) return null;
     const unread = items.filter((n) => !n.read).length;
     const markAll = async () => { for (const n of items.filter((x) => !x.read)) await sb.rpc("mark_notification_read", { p_id: n.id }); load(); };
     const upload = async (file) => {
@@ -12725,7 +12732,14 @@ var fo = ({ children: A, width: e }) =>
 function co() {
   let [A, e] = M.useState("welcome"),
     [t, n] = M.useState("customer"),
-    [r, l] = M.useState(null),
+    [r, dtSetUser] = M.useState(null),
+    l = (v) => {
+      // share the signed-in app user with the floating notification bell (it must stay hidden until a real login)
+      const nv = typeof v === "function" ? v(r) : v;
+      window.dtAppUser = nv || null;
+      window.dispatchEvent(new Event("dt-app-user"));
+      dtSetUser(nv);
+    },
     [u, i] = M.useState("search"),
     [a, p] = M.useState("overview"),
     [y, z] = M.useState(!1),
