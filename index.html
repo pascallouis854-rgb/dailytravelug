@@ -12386,6 +12386,34 @@ function CompanyOps({ company, tab }) {
           r.reply ? h("p", { style: { color: "#0B2A5B", fontWeight: 600 } }, "Reply: " + r.reply) : h("small", null, "Waiting for a reply"),
           h("small", null, " " + new Date(r.created_at).toLocaleString())))) : null);
   };
+
+  // ---------- customer Notifications screen (real, per account) ----------
+  window.DailyTravelNotifications = function DailyTravelNotifications({ user }) {
+    const [items, setItems] = M.useState(null);
+    const load = M.useCallback(async () => {
+      const { data } = await sb.rpc("my_notifications", { p_limit: 100 });
+      setItems(Array.isArray(data) ? data : []);
+    }, []);
+    M.useEffect(() => {
+      load();
+      const ch = sb.channel("dtx-notes-screen-" + Math.random().toString(36).slice(2))
+        .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, () => load()).subscribe();
+      return () => sb.removeChannel(ch);
+    }, [user && user.id]);
+    const open = async (n) => { if (!n.read) { await sb.rpc("mark_notification_read", { p_id: n.id }); load(); } };
+    const markAll = async () => { for (const n of (items || []).filter((x) => !x.read)) await sb.rpc("mark_notification_read", { p_id: n.id }); load(); };
+    const unread = (items || []).filter((n) => !n.read).length;
+    return h("div", { style: { maxWidth: 720, margin: "0 auto", paddingBottom: 90 } },
+      h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 } },
+        h("h2", { style: { fontWeight: 800, fontSize: 18 } }, "Notifications" + (unread ? " (" + unread + " new)" : "")),
+        unread ? h("button", { className: "dtx-btn", style: { padding: "8px 14px", fontSize: 12 }, onClick: markAll }, "Mark all read") : null),
+      items === null ? h("p", { className: "dtx-muted" }, "Loading...") :
+      items.length === 0 ? h("p", { className: "dtx-muted" }, "No notifications yet. Your payment confirmations, departure reminders and messages from bus companies appear here, and only you can see them.") :
+      items.map((n) => h("button", { key: n.id, onClick: () => open(n), style: { display: "block", width: "100%", textAlign: "left", background: n.read ? "#fff" : "#F4F9FF", border: "1px solid " + (n.read ? "#E4EFF7" : "#BFE0F5"), borderRadius: 14, padding: 14, marginBottom: 10, cursor: "pointer" } },
+        h("div", { style: { fontWeight: 700, fontSize: 13.5, color: "#0B2A5B" } }, n.title),
+        h("div", { style: { fontSize: 12.5, color: "#4F6079", marginTop: 3 } }, n.message),
+        h("div", { style: { fontSize: 11, color: "#62738C", marginTop: 6 } }, new Date(n.created_at).toLocaleString()))));
+  };
   // ---------- customer Settings screen ----------
   window.DailyTravelSettings = function DailyTravelSettings({ user, onSaved }) {
     const empty = { full_name: "", phone: "", date_of_birth: "", gender: "", address: "", city: "", nationality: "", id_number: "", emergency_contact_name: "", emergency_contact_phone: "" };
@@ -14287,7 +14315,7 @@ function co() {
                     className: "p-2 rounded-full bg-[#F5F7F8]",
                     children: f(KA, { className: "w-4 h-4 text-[#666]" }),
                   }),
-                  Hc > 0 &&
+                  false &&
                     f("span", {
                       className:
                         "absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white",
@@ -15153,73 +15181,7 @@ function co() {
                           }),
                         ],
                       }),
-                    u === "notifications" &&
-                      c("div", {
-                        className: "max-w-[960px] mx-auto",
-                        children: [
-                          f("h2", {
-                            className: "font-bold text-[18px] mb-4",
-                            children: "Notifications",
-                          }),
-                          f("div", {
-                            className: "flex flex-col gap-3",
-                            children: [
-                              {
-                                title: "Booking confirmed",
-                                desc: "Your ticket TKT-8821 for Kampala → Mbarara is confirmed",
-                                time: "2h ago",
-                              },
-                              {
-                                title: "Payment disbursed",
-                                desc: "UGX 34,300 disbursed to Gateway Express via MTN MoMo",
-                                time: "5h ago",
-                              },
-                              {
-                                title: "Journey reminder",
-                                desc: "Arrive 30 mins before departure for your trip tomorrow",
-                                time: "1d ago",
-                              },
-                            ].map((o, h) =>
-                              c(
-                                "div",
-                                {
-                                  className:
-                                    "bg-white rounded-[12px] border border-[#EEE] p-4 flex gap-3",
-                                  children: [
-                                    f("div", {
-                                      className:
-                                        "w-8 h-8 rounded-full bg-[#E8F4FF] flex items-center justify-center",
-                                      children: f(KA, {
-                                        className: "w-4 h-4 text-[#0798E3]",
-                                      }),
-                                    }),
-                                    c("div", {
-                                      className: "flex-1",
-                                      children: [
-                                        f("p", {
-                                          className:
-                                            "font-semibold text-[13px]",
-                                          children: o.title,
-                                        }),
-                                        f("p", {
-                                          className: "text-[12px] text-[#666]",
-                                          children: o.desc,
-                                        }),
-                                        f("p", {
-                                          className:
-                                            "text-[11px] text-[#AAA] mt-1",
-                                          children: o.time,
-                                        }),
-                                      ],
-                                    }),
-                                  ],
-                                },
-                                h,
-                              ),
-                            ),
-                          }),
-                        ],
-                      }),
+                    u === "notifications" && f(window.DailyTravelNotifications, { user: r }),
                     u === "settings" && f(window.DailyTravelSettings, { user: r, onSaved: (nu) => l(nu) }),
                     u === "support" && f(window.DailyTravelSupport, { user: r }),
                   ],

@@ -130,6 +130,19 @@ ALTER TABLE public.notifications
   ADD COLUMN IF NOT EXISTS is_read boolean DEFAULT false;
 ALTER TABLE public.notifications ALTER COLUMN audience_type DROP DEFAULT;
 ALTER TABLE public.notifications ALTER COLUMN audience_type DROP NOT NULL;
+-- Older notifications tables may have extra required columns (for example "type"): relax them so every notification can be saved.
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT column_name FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'notifications' AND is_nullable = 'NO'
+             AND column_default IS NULL AND column_name NOT IN ('id', 'created_at', 'title', 'message') LOOP
+    EXECUTE format('ALTER TABLE public.notifications ALTER COLUMN %I DROP NOT NULL', c.column_name);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notifications' AND column_name='type') THEN
+    EXECUTE 'ALTER TABLE public.notifications ALTER COLUMN type SET DEFAULT ''general''';
+  END IF;
+END $$;
 -- the old schema may restrict audience_type / type values
 DO $$
 DECLARE c record;
@@ -143,9 +156,18 @@ END $$;
 UPDATE public.notifications SET audience_type = CASE
     WHEN user_id IS NOT NULL THEN 'customer'
     WHEN company_id IS NOT NULL THEN 'company'
-    ELSE 'customer_broadcast' END
+    ELSE 'admin' END
  WHERE audience_type IS NULL OR audience_type NOT IN
    ('customer','customer_broadcast','company','company_broadcast','admin');
+-- Privacy clean-up: older notifications with no recipient were wrongly shown to every customer.
+-- Only broadcasts really sent by the admin or a company stay public; everything else becomes admin-only.
+UPDATE public.notifications SET audience_type = 'admin'
+ WHERE audience_type IN ('customer_broadcast','company_broadcast')
+   AND coalesce(sender_role,'system') NOT IN ('admin','company');
+UPDATE public.notifications SET audience_type = 'admin'
+ WHERE audience_type = 'customer' AND user_id IS NULL;
+UPDATE public.notifications SET audience_type = 'admin'
+ WHERE audience_type = 'company' AND company_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS notifications_dedupe_key_idx ON public.notifications (dedupe_key);
 
 CREATE TABLE IF NOT EXISTS public.notification_reads (
@@ -272,9 +294,10 @@ CREATE POLICY notifications_read ON public.notifications FOR SELECT TO authentic
     public.current_user_is_admin()
     OR (audience_type = 'customer' AND user_id = auth.uid())
     OR (audience_type = 'customer_broadcast' AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = auth.uid())
-        AND (sender_company_id IS NULL OR public.customer_has_booking_with(sender_company_id)))
+        AND ((sender_role = 'admin' AND sender_company_id IS NULL)
+             OR (sender_role = 'company' AND sender_company_id IS NOT NULL AND public.customer_has_booking_with(sender_company_id))))
     OR (audience_type = 'company' AND public.current_user_owns_company(company_id))
-    OR (audience_type = 'company_broadcast' AND EXISTS (SELECT 1 FROM public.bus_companies c WHERE c.owner_id = auth.uid()))
+    OR (audience_type = 'company_broadcast' AND sender_role = 'admin' AND EXISTS (SELECT 1 FROM public.bus_companies c WHERE c.owner_id = auth.uid()))
   );
 CREATE POLICY notifications_mark_read ON public.notifications FOR UPDATE TO authenticated
   USING ((audience_type = 'customer' AND user_id = auth.uid())
@@ -332,6 +355,7 @@ UPDATE public.schedule_seats SET label = 'staff'
 -- ---------------------------------------------------------------------------
 -- 5. Public pricing / bank / registration fee
 -- ---------------------------------------------------------------------------
+ALTER TABLE public.admin_settings ADD COLUMN IF NOT EXISTS pesapal_enabled boolean NOT NULL DEFAULT false;
 CREATE OR REPLACE FUNCTION public.get_public_pricing() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT jsonb_build_object(
@@ -339,7 +363,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     'registration_fee_amount', coalesce((SELECT registration_fee_amount FROM public.admin_settings LIMIT 1), 0),
     'mtn_merchant_code', coalesce((SELECT mtn_merchant_code FROM public.admin_settings LIMIT 1), ''),
     'airtel_merchant_code', coalesce((SELECT airtel_merchant_code FROM public.admin_settings LIMIT 1), ''),
-    'bank_enabled', coalesce((SELECT nullif(bank_account_number,'') IS NOT NULL FROM public.admin_settings LIMIT 1), false));
+    'bank_enabled', coalesce((SELECT nullif(bank_account_number,'') IS NOT NULL FROM public.admin_settings LIMIT 1), false),
+    'pesapal_enabled', coalesce((SELECT pesapal_enabled FROM public.admin_settings LIMIT 1), false));
 $$;
 CREATE OR REPLACE FUNCTION public.get_bank_details() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
@@ -414,7 +439,17 @@ DECLARE
   v_pct numeric; v_dest text;
 BEGIN
   IF auth.uid() IS NULL OR auth.uid() <> p_customer_id THEN RAISE EXCEPTION 'You must be signed in as the booking customer'; END IF;
-  IF p_payment_method NOT IN ('mtn_momo','airtel_money','bank') THEN RAISE EXCEPTION 'Unsupported payment method'; END IF;
+  -- Self-heal: an account created without a profile row would break the bookings foreign key.
+  IF NOT EXISTS (SELECT 1 FROM public.users WHERE id = p_customer_id) THEN
+    BEGIN
+      INSERT INTO public.users (id, full_name, phone, email, role, status)
+      SELECT u.id, coalesce(nullif(u.raw_user_meta_data->>'full_name',''), nullif(split_part(u.email,'@',1),''), 'Customer'), u.raw_user_meta_data->>'phone', u.email, 'customer', 'active'
+        FROM auth.users u WHERE u.id = p_customer_id ON CONFLICT (id) DO NOTHING;
+    EXCEPTION WHEN OTHERS THEN
+      INSERT INTO public.users (id, full_name, role, status) VALUES (p_customer_id, 'Customer', 'customer', 'active') ON CONFLICT (id) DO NOTHING;
+    END;
+  END IF;
+  IF p_payment_method NOT IN ('mtn_momo','airtel_money','bank','pesapal') THEN RAISE EXCEPTION 'Unsupported payment method'; END IF;
   IF p_payment_method = 'bank' AND NOT coalesce((SELECT nullif(bank_account_number,'') IS NOT NULL FROM public.admin_settings LIMIT 1), false) THEN
     RAISE EXCEPTION 'Bank payment is not available right now';
   END IF;
@@ -646,7 +681,7 @@ GRANT EXECUTE ON FUNCTION public.company_customers() TO authenticated;
 
 -- INVOKER on purpose: row level security decides what the caller may read.
 CREATE OR REPLACE FUNCTION public.my_notifications(p_limit integer DEFAULT 100) RETURNS SETOF jsonb
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SECURITY INVOKER AS $$
   SELECT to_jsonb(n) || jsonb_build_object('read',
            coalesce(n.is_read, false) OR EXISTS (SELECT 1 FROM public.notification_reads r
                                                  WHERE r.notification_id = n.id AND r.reader_id = auth.uid()))
@@ -746,11 +781,11 @@ BEGIN
     BEGIN
       UPDATE public.users SET email = NULL WHERE lower(email) = lower(NEW.email) AND id <> NEW.id;
       INSERT INTO public.users (id, full_name, phone, email, role, status)
-      VALUES (NEW.id, m->>'full_name', m->>'phone', NEW.email, 'customer', 'active') ON CONFLICT (id) DO NOTHING;
+      VALUES (NEW.id, coalesce(nullif(m->>'full_name',''), nullif(split_part(NEW.email,'@',1),''), 'Customer'), m->>'phone', NEW.email, 'customer', 'active') ON CONFLICT (id) DO NOTHING;
     EXCEPTION WHEN OTHERS THEN
       RAISE WARNING 'handle_new_auth_user: profile insert failed (%), retrying minimal', SQLERRM;
       BEGIN
-        INSERT INTO public.users (id, role, status) VALUES (NEW.id, 'customer', 'active') ON CONFLICT (id) DO NOTHING;
+        INSERT INTO public.users (id, full_name, role, status) VALUES (NEW.id, 'Customer', 'customer', 'active') ON CONFLICT (id) DO NOTHING;
       EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'handle_new_auth_user: minimal profile insert failed (%)', SQLERRM;
       END;
@@ -924,4 +959,38 @@ DO $$ BEGIN
      AND NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname='supabase_realtime' AND schemaname='public' AND tablename='support_requests') THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.support_requests;
   END IF;
+END $$;
+
+-- 16. Payout log (test mode now, live MTN/Airtel disbursements later)
+CREATE TABLE IF NOT EXISTS public.payouts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  payment_id uuid UNIQUE REFERENCES public.payments(id) ON DELETE CASCADE,
+  company_id uuid REFERENCES public.bus_companies(id) ON DELETE CASCADE,
+  amount numeric NOT NULL DEFAULT 0,
+  currency text DEFAULT 'UGX',
+  provider text,
+  destination text,
+  status text NOT NULL DEFAULT 'pending',
+  mode text NOT NULL DEFAULT 'test',
+  reference text,
+  error text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS payouts_company_idx ON public.payouts (company_id, created_at DESC);
+ALTER TABLE public.payouts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS payouts_read ON public.payouts;
+CREATE POLICY payouts_read ON public.payouts FOR SELECT TO authenticated
+  USING (public.current_user_owns_company(company_id) OR public.current_user_is_admin());
+GRANT SELECT ON public.payouts TO authenticated;
+
+-- 17. Pesapal checkout switch and permissive payment method
+ALTER TABLE public.admin_settings ADD COLUMN IF NOT EXISTS pesapal_enabled boolean NOT NULL DEFAULT false;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'public.payments'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) ILIKE '%payment_method%' LOOP
+    EXECUTE format('ALTER TABLE public.payments DROP CONSTRAINT %I', c.conname);
+  END LOOP;
 END $$;
