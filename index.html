@@ -12855,6 +12855,7 @@ function co() {
     let active = true;
     const loadLiveCatalog = async () => {
       try {
+      try { await dailyTravelSupabase.rpc("release_expired_holds", { p_minutes: 10 }); } catch {}
         const results = await Promise.all([
             dailyTravelSupabase.from("bus_companies").select("*"),
             dailyTravelSupabase.from("routes").select("*"),

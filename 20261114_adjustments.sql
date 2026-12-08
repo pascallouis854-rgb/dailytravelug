@@ -534,8 +534,14 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
-REVOKE ALL ON FUNCTION public.release_expired_holds(integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.release_expired_holds(integer) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.release_expired_holds(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.release_expired_holds(integer) TO anon, authenticated, service_role;
+-- Free expired seat holds every minute even when nobody is booking (needs the pg_cron extension).
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    PERFORM cron.schedule('release-expired-holds', '* * * * *', 'select public.release_expired_holds(10)');
+  END IF;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- finalize_payment: same behaviour as before + notifications
 CREATE OR REPLACE FUNCTION public.finalize_payment(
@@ -550,6 +556,22 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Payment not found'; END IF;
   SELECT * INTO v_booking FROM public.bookings WHERE id = v_payment.booking_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Booking not found'; END IF;
+
+  -- A payment that succeeds AFTER its 10-minute hold expired: if the seats are still free, take them back
+  -- so the customer who really paid still gets the ticket.
+  IF p_success AND v_payment.status = 'failed' AND coalesce(v_payment.provider_status,'') = 'EXPIRED'
+     AND v_booking.status = 'cancelled'
+     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(v_booking.seat_numbers) sn
+                     WHERE NOT EXISTS (SELECT 1 FROM public.schedule_seats ss
+                                       WHERE ss.schedule_id = v_booking.schedule_id AND ss.seat_number = sn.value AND ss.status = 'available')) THEN
+    UPDATE public.schedule_seats SET status='held', booked_by_booking_id=v_booking.id
+      WHERE schedule_id = v_booking.schedule_id AND seat_number IN (SELECT jsonb_array_elements_text(v_booking.seat_numbers)) AND status='available';
+    UPDATE public.schedules SET available_seats = (SELECT count(*) FROM public.schedule_seats WHERE schedule_id = v_booking.schedule_id AND status = 'available') WHERE id = v_booking.schedule_id;
+    UPDATE public.payments SET status='pending' WHERE id = v_payment.id;
+    UPDATE public.bookings SET status='pending' WHERE id = v_booking.id;
+    SELECT * INTO v_payment FROM public.payments WHERE id = v_payment.id;
+    SELECT * INTO v_booking FROM public.bookings WHERE id = v_booking.id;
+  END IF;
 
   IF v_payment.status IN ('successful','failed','refunded') THEN
     SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]'::jsonb) INTO v_tickets FROM public.tickets t WHERE t.booking_id = v_booking.id;
