@@ -11540,6 +11540,47 @@ var Bt = W("Settings", [
   ],
   ["circle", { cx: "12", cy: "12", r: "3", key: "1v7zrd" }],
 ]);
+function DtCompanyCard({ o, trips, children }) {
+  const [open, setOpen] = M.useState(false);
+  const e = M.createElement;
+  const photos = Array.isArray(o.photos) ? o.photos.filter(Boolean) : [];
+  const [big, setBig] = M.useState(null);
+  const row = (label, val, href) => val ? e("div", { key: label, style: { display: "flex", gap: 10, padding: "9px 0", borderBottom: "1px solid #EEF3F8", fontSize: 13 } },
+    e("div", { style: { width: 92, color: "#6B7A90", fontWeight: 600, flexShrink: 0 } }, label),
+    href ? e("a", { href, style: { color: "#0670AE", fontWeight: 600, wordBreak: "break-word" } }, val) : e("div", { style: { color: "#0B2A5B", fontWeight: 600, wordBreak: "break-word" } }, val)) : null;
+  const phone = o.phone || o.support_phone, email = o.support_email || o.email;
+  const modal = open && e("div", { onClick: () => setOpen(false), style: { position: "fixed", inset: 0, background: "rgba(11,42,91,.55)", zIndex: 99990, display: "flex", alignItems: "flex-end", justifyContent: "center" } },
+    e("div", { onClick: (ev) => ev.stopPropagation(), style: { background: "#fff", width: "100%", maxWidth: 560, maxHeight: "90vh", overflowY: "auto", borderRadius: "22px 22px 0 0", padding: 20, boxSizing: "border-box" } },
+      e("div", { style: { display: "flex", alignItems: "center", gap: 14 } },
+        f(DtCompanyLogo, { logo: o.logo || o.logo_url, name: o.company_name, size: 64, fontSize: 18 }),
+        e("div", { style: { flex: 1, minWidth: 0 } },
+          e("div", { style: { fontWeight: 800, fontSize: 18, color: "#0B2A5B" } }, o.company_name),
+          o.operating_location || o.location ? e("div", { style: { fontSize: 12, color: "#6B7A90", marginTop: 2 } }, o.operating_location || o.location) : null),
+        e("button", { onClick: () => setOpen(false), "aria-label": "Close", style: { border: 0, background: "#EEF4FA", width: 34, height: 34, borderRadius: 17, fontSize: 18, cursor: "pointer", color: "#0B2A5B" } }, "×")),
+      photos.length ? e("div", { style: { display: "flex", gap: 8, overflowX: "auto", margin: "16px 0 4px", paddingBottom: 4 } },
+        photos.map((u, i) => e("img", { key: i, src: u, alt: "Company photo " + (i + 1), onClick: () => setBig(u), style: { height: 120, minWidth: 160, objectFit: "cover", borderRadius: 12, cursor: "zoom-in", flexShrink: 0 } }))) : null,
+      o.description ? e("div", { style: { margin: "14px 0 6px" } },
+        e("div", { style: { fontWeight: 800, fontSize: 13, color: "#0B2A5B", marginBottom: 4 } }, "About"),
+        e("div", { style: { fontSize: 13, color: "#33475F", lineHeight: 1.5, whiteSpace: "pre-wrap" } }, o.description)) : null,
+      e("div", { style: { margin: "10px 0" } },
+        e("div", { style: { fontWeight: 800, fontSize: 13, color: "#0B2A5B", marginBottom: 2 } }, "Contact"),
+        row("Phone", phone, phone ? "tel:" + String(phone).replace(/\s+/g, "") : null),
+        row("Email", email, email ? "mailto:" + email : null),
+        row("Address", o.address),
+        row("Location", o.operating_location),
+        !phone && !email && !o.address && !o.operating_location ? e("div", { style: { fontSize: 12, color: "#6B7A90", padding: "8px 0" } }, "This company hasn't added contact details yet.") : null),
+      !o.description && !photos.length ? e("div", { style: { fontSize: 12, color: "#6B7A90", margin: "6px 0" } }, "This company hasn't added a description or photos yet.") : null,
+      trips && trips.length ? e("div", { style: { marginTop: 10 } },
+        e("div", { style: { fontWeight: 800, fontSize: 13, color: "#0B2A5B", marginBottom: 6 } }, "Upcoming trips"),
+        trips.slice(0, 5).map((t, i) => e("div", { key: i, style: { display: "flex", justifyContent: "space-between", fontSize: 13, padding: "8px 0", borderBottom: "1px solid #EEF3F8", color: "#0B2A5B" } },
+          e("span", null, (t.origin || "") + " → " + (t.destination || ""), e("span", { style: { color: "#6B7A90" } }, "  " + (t.date || "") + " " + (t.departure_time || ""))),
+          e("b", null, "UGX " + Number(t.fare || 0).toLocaleString())))) : null),
+    big && e("div", { onClick: (ev) => { ev.stopPropagation(); setBig(null); }, style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.85)", zIndex: 99991, display: "flex", alignItems: "center", justifyContent: "center" } },
+      e("img", { src: big, alt: "", style: { maxWidth: "94vw", maxHeight: "90vh", borderRadius: 8 } })));
+  return e(M.Fragment, null,
+    e("div", { className: "bg-white rounded-[16px] border border-[#EEE] p-5 flex gap-4", role: "button", tabIndex: 0, style: { cursor: "pointer" }, onClick: () => setOpen(true), onKeyDown: (ev) => { if (ev.key === "Enter") setOpen(true); } }, children),
+    modal);
+}
 function DtCompanyLogo({ logo, name, size = 56, fontSize = 14 }) {
   const [bad, setBad] = M.useState(false);
   const initials = String(name || "").trim().slice(0, 2).toUpperCase();
@@ -14785,10 +14826,10 @@ function co() {
                               (o) => o.approval_status === "approved",
                             ).map((o) =>
                               c(
-                                "div",
+                                DtCompanyCard,
                                 {
-                                  className:
-                                    "bg-white rounded-[16px] border border-[#EEE] p-5 flex gap-4",
+                                  o,
+                                  trips: dr.filter((x) => x.company_id === o.id && (!x.departure_datetime || new Date(x.departure_datetime) > new Date())),
                                   children: [
                                     f(DtCompanyLogo, { logo: o.logo || o.logo_url, name: o.company_name, size: 56 }),
                                     c("div", {
